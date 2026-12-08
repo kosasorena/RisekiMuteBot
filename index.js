@@ -45,6 +45,10 @@ const commands = [
       o.setName('enabled').setDescription('オンにするならTrue').setRequired(true),
     )
     .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('status')
+    .setDescription('離席中かどうかを確認する')
+    .setDMPermission(false),
 ].map((c) => c.toJSON());
 
 const client = new Client({
@@ -170,6 +174,14 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return reply(`おかえりなさい\n${notes.join('\n')}`);
   }
 
+  if (interaction.commandName === 'status') {
+    const isAway = key in away || member.displayName.startsWith(PREFIX);
+    const lines = [isAway ? '離席中です' : '離席中ではありません'];
+    if (key in away) lines.push(`設定方法 ${entryAuto(away[key]) ? 'ステータス連動' : '手動'}`);
+    lines.push(`ステータス連動 ${sync[key] ? 'オン' : 'オフ'}`);
+    return reply(lines.join('\n'));
+  }
+
   if (interaction.commandName === 'status-sync') {
     const enabled = interaction.options.getBoolean('enabled', true);
     if (enabled) sync[key] = true;
@@ -196,7 +208,7 @@ client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
       const member = await newPresence.guild.members.fetch(newPresence.userId);
       if (member.displayName.startsWith(PREFIX)) return;
       await goAway(member, { auto: true });
-    } else if (status === 'online' && entryAuto(away[key])) {
+    } else if ((status === 'online' || status === 'dnd') && entryAuto(away[key])) {
       const member = await newPresence.guild.members.fetch(newPresence.userId);
       await comeBack(member);
     }
