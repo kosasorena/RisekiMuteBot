@@ -1,3 +1,4 @@
 node_modules/
 .env
 away.json
+sync.json

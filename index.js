@@ -6,18 +6,29 @@ import {
   GatewayIntentBits,
   SlashCommandBuilder,
   MessageFlags,
+  ActivityType,
   Events,
 } from 'discord.js';
+import { SimpleShardingStrategy } from '@discordjs/ws';
 
 const PREFIX = '【離席中】';
-const DATA_FILE = new URL('./away.json', import.meta.url);
+const AWAY_FILE = new URL('./away.json', import.meta.url);
+const SYNC_FILE = new URL('./sync.json', import.meta.url);
 
-let away = {};
-try {
-  away = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
-} catch {
-}
-const save = () => fs.writeFileSync(DATA_FILE, JSON.stringify(away, null, 2));
+const load = (file) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return {};
+  }
+};
+let away = load(AWAY_FILE);
+let sync = load(SYNC_FILE);
+const saveAway = () => fs.writeFileSync(AWAY_FILE, JSON.stringify(away, null, 2));
+const saveSync = () => fs.writeFileSync(SYNC_FILE, JSON.stringify(sync, null, 2));
+
+const entryNick = (e) => (e && typeof e === 'object' ? e.nick ?? null : e ?? null);
+const entryAuto = (e) => !!(e && typeof e === 'object' && e.auto);
 
 const commands = [
   new SlashCommandBuilder()
@@ -28,11 +39,104 @@ const commands = [
     .setName('tadaima')
     .setDescription('離席モードを外す')
     .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('status-sync')
+    .setDescription('Discordのステータスと離席を連動する')
+    .addBooleanOption((o) =>
+      o.setName('enabled').setDescription('オンにするならTrue').setRequired(true),
+    )
+    .setDMPermission(false),
 ].map((c) => c.toJSON());
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildPresences,
+  ],
+  ws: {
+    buildStrategy: (manager) => {
+      manager.options.identifyProperties = {
+        browser: 'Discord iOS',
+        device: 'Discord iOS',
+        os: 'iOS',
+      };
+      return new SimpleShardingStrategy(manager);
+    },
+  },
 });
+
+async function goAway(member, { auto = false } = {}) {
+  const key = `${member.guild.id}:${member.id}`;
+  const notes = [];
+  const original = member.nickname ?? null;
+  const newNick = (PREFIX + member.displayName).slice(0, 32);
+
+  try {
+    await member.setNickname(newNick, '離席');
+  } catch {
+    notes.push('ニックネームを変更できませんでした');
+  }
+
+  away[key] = { nick: original, auto };
+  saveAway();
+
+  if (member.voice.channel) {
+    try {
+      await member.voice.setMute(true, '離席');
+      notes.push('サーバーミュートしました');
+    } catch {
+      notes.push('サーバーミュートできませんでした');
+    }
+  } else {
+    notes.push('ボイスチャンネルにいないので次に参加した時に自動でミュートします');
+  }
+  return notes;
+}
+
+async function comeBack(member) {
+  const key = `${member.guild.id}:${member.id}`;
+  let original;
+  if (key in away) {
+    original = entryNick(away[key]);
+  } else if (member.displayName.startsWith(PREFIX)) {
+    original = member.displayName.slice(PREFIX.length) || null;
+  } else {
+    return null;
+  }
+  const notes = [];
+
+  try {
+    await member.setNickname(original, '離席解除');
+  } catch {
+    notes.push('ニックネームを元に戻せませんでした');
+  }
+
+  if (member.voice.channel) {
+    try {
+      await member.voice.setMute(false, '離席解除');
+      notes.push('ミュートを解除しました');
+    } catch {
+      notes.push('ミュートを解除できませんでした');
+    }
+  }
+
+  delete away[key];
+  saveAway();
+  return notes;
+}
+
+let lastCount = -1;
+function updatePresence() {
+  if (!client.isReady()) return;
+  const n = Object.keys(away).length;
+  if (n === lastCount) return;
+  lastCount = n;
+  client.user.setPresence({
+    status: 'online',
+    activities: [{ name: `離席中 ${n}人`, type: ActivityType.Playing }],
+  });
+}
 
 client.once(Events.ClientReady, async (c) => {
   try {
@@ -45,6 +149,15 @@ client.once(Events.ClientReady, async (c) => {
   } catch (e) {
     console.error('コマンド登録に失敗:', e);
   }
+  updatePresence();
+  setInterval(updatePresence, 1000);
+});
+
+client.on(Events.ShardResume, () => {
+  lastCount = -1;
+});
+client.on(Events.ShardReady, () => {
+  lastCount = -1;
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
@@ -55,71 +168,51 @@ client.on(Events.InteractionCreate, async (interaction) => {
   const reply = (content) =>
     interaction.reply({ content, flags: MessageFlags.Ephemeral });
 
-  // ---------- /riseki ----------
   if (interaction.commandName === 'riseki') {
     if (key in away || member.displayName.startsWith(PREFIX))
       return reply('すでに離席中です');
-
-    const original = member.nickname ?? null; // サーバーニックネーム(未設定ならnull)
-    const base = member.displayName;
-    const newNick = (PREFIX + base).slice(0, 32);
-
-    const notes = [];
-
-    try {
-      await member.setNickname(newNick, '離席');
-    } catch {
-      notes.push('ニックネームを変更できませんでした');
-    }
-
-    away[key] = original;
-    save();
-
-    if (member.voice.channel) {
-      try {
-        await member.voice.setMute(true, '離席');
-        notes.push('サーバーミュートしました');
-      } catch {
-        notes.push('サーバーミュートできませんでした');
-      }
-    } else {
-      notes.push('ボイスチャンネルにいないので、次に参加した時に自動でミュートします');
-    }
-
-    return reply(`離席モードにしました。\n${notes.join('\n')}`);
+    const notes = await goAway(member);
+    return reply(`離席モードにしました\n${notes.join('\n')}`);
   }
 
-  // ---------- /tadaima ----------
   if (interaction.commandName === 'tadaima') {
-    let original;
-    if (key in away) {
-      original = away[key];
-    } else if (member.displayName.startsWith(PREFIX)) {
-      original = member.displayName.slice(PREFIX.length) || null;
-    } else {
-      return reply('離席中ではありません。');
-    }
-    const notes = [];
-
-    try {
-      await member.setNickname(original, '離席解除');
-    } catch {
-      notes.push('ニックネームを元に戻せませんでした');
-    }
-
-    if (member.voice.channel) {
-      try {
-        await member.voice.setMute(false, '離席解除');
-        notes.push('ミュートを解除しました');
-      } catch {
-        notes.push('ミュートを解除できませんでした');
-      }
-    }
-
-    delete away[key];
-    save();
-
+    const notes = await comeBack(member);
+    if (!notes) return reply('離席中ではありません');
     return reply(`おかえりなさい\n${notes.join('\n')}`);
+  }
+
+  if (interaction.commandName === 'status-sync') {
+    const enabled = interaction.options.getBoolean('enabled', true);
+    if (enabled) sync[key] = true;
+    else delete sync[key];
+    saveSync();
+    return reply(
+      enabled
+        ? 'ステータス連動をオンにしました\n退席中になると自動で離席します\nオンラインに戻ると自動で解除します'
+        : 'ステータス連動をオフにしました',
+    );
+  }
+});
+
+client.on(Events.PresenceUpdate, async (oldPresence, newPresence) => {
+  try {
+    if (!newPresence.guild) return;
+    const key = `${newPresence.guild.id}:${newPresence.userId}`;
+    if (!sync[key]) return;
+
+    const status = newPresence.status;
+    if (oldPresence?.status === status) return;
+
+    if (status === 'idle' && !(key in away)) {
+      const member = await newPresence.guild.members.fetch(newPresence.userId);
+      if (member.displayName.startsWith(PREFIX)) return;
+      await goAway(member, { auto: true });
+    } else if (status === 'online' && entryAuto(away[key])) {
+      const member = await newPresence.guild.members.fetch(newPresence.userId);
+      await comeBack(member);
+    }
+  } catch (e) {
+    console.error('ステータス連動に失敗:', e.message);
   }
 });
 
@@ -141,4 +234,12 @@ http
   })
   .listen(process.env.PORT || 3000);
 
-client.login(process.env.DISCORD_TOKEN);
+process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
+
+if (!process.env.DISCORD_TOKEN) {
+  console.error('環境変数 DISCORD_TOKEN が設定されていません');
+} else {
+  client.login(process.env.DISCORD_TOKEN).catch((e) => {
+    console.error('Discordへのログインに失敗:', e.message);
+  });
+}
