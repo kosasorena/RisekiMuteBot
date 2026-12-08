@@ -9,7 +9,6 @@ import {
   ActivityType,
   Events,
 } from 'discord.js';
-import { SimpleShardingStrategy } from '@discordjs/ws';
 
 const PREFIX = '【離席中】';
 const AWAY_FILE = new URL('./away.json', import.meta.url);
@@ -54,16 +53,6 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildPresences,
   ],
-  ws: {
-    buildStrategy: (manager) => {
-      manager.options.identifyProperties = {
-        browser: 'Discord iOS',
-        device: 'Discord iOS',
-        os: 'iOS',
-      };
-      return new SimpleShardingStrategy(manager);
-    },
-  },
 });
 
 async function goAway(member, { auto = false } = {}) {
@@ -133,7 +122,7 @@ function updatePresence() {
   if (n === lastCount) return;
   lastCount = n;
   client.user.setPresence({
-    status: 'online',
+    status: 'idle',
     activities: [{ name: `離席中 ${n}人`, type: ActivityType.Playing }],
   });
 }
