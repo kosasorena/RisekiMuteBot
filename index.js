@@ -158,40 +158,52 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
   const member = interaction.member;
   const key = `${interaction.guildId}:${interaction.user.id}`;
-  const reply = (content) =>
-    interaction.reply({ content, flags: MessageFlags.Ephemeral });
-
-  if (interaction.commandName === 'riseki') {
-    if (key in away || member.displayName.startsWith(PREFIX))
-      return reply('すでに離席中です');
-    const notes = await goAway(member);
-    return reply(`離席モードにしました\n${notes.join('\n')}`);
+  try {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  } catch (e) {
+    console.error('応答の受付に失敗:', e.message);
+    return;
   }
+  const reply = (content) => interaction.editReply({ content });
 
-  if (interaction.commandName === 'tadaima') {
-    const notes = await comeBack(member);
-    if (!notes) return reply('離席中ではありません');
-    return reply(`おかえりなさい\n${notes.join('\n')}`);
-  }
+  try {
+    if (interaction.commandName === 'riseki') {
+      if (key in away || member.displayName.startsWith(PREFIX))
+        return await reply('すでに離席中です');
+      const notes = await goAway(member);
+      return await reply(`離席モードにしました\n${notes.join('\n')}`);
+    }
 
-  if (interaction.commandName === 'status') {
-    const isAway = key in away || member.displayName.startsWith(PREFIX);
-    const lines = [isAway ? '離席中です' : '離席中ではありません'];
-    if (key in away) lines.push(`設定方法 ${entryAuto(away[key]) ? 'ステータス連動' : '手動'}`);
-    lines.push(`ステータス連動 ${sync[key] ? 'オン' : 'オフ'}`);
-    return reply(lines.join('\n'));
-  }
+    if (interaction.commandName === 'tadaima') {
+      const notes = await comeBack(member);
+      if (!notes) return await reply('離席中ではありません');
+      return await reply(`おかえりなさい\n${notes.join('\n')}`);
+    }
 
-  if (interaction.commandName === 'status-sync') {
-    const enabled = interaction.options.getBoolean('enabled', true);
-    if (enabled) sync[key] = true;
-    else delete sync[key];
-    saveSync();
-    return reply(
-      enabled
-        ? 'ステータス連動をオンにしました\n退席中になると自動で離席します\nオンラインに戻ると自動で解除します'
-        : 'ステータス連動をオフにしました',
-    );
+    if (interaction.commandName === 'status') {
+      const isAway = key in away || member.displayName.startsWith(PREFIX);
+      const lines = [isAway ? '離席中です' : '離席中ではありません'];
+      if (key in away) lines.push(`設定方法 ${entryAuto(away[key]) ? 'ステータス連動' : '手動'}`);
+      lines.push(`ステータス連動 ${sync[key] ? 'オン' : 'オフ'}`);
+      return await reply(lines.join('\n'));
+    }
+
+    if (interaction.commandName === 'status-sync') {
+      const enabled = interaction.options.getBoolean('enabled', true);
+      if (enabled) sync[key] = true;
+      else delete sync[key];
+      saveSync();
+      return await reply(
+        enabled
+          ? 'ステータス連動をオンにしました\n退席中になると自動で離席します\nオンラインに戻ると自動で解除します'
+          : 'ステータス連動をオフにしました',
+      );
+    }
+  } catch (e) {
+    console.error('コマンド処理に失敗:', e.message);
+    try {
+      await reply('エラーが発生しました');
+    } catch {}
   }
 });
 
@@ -234,6 +246,8 @@ http
     res.end('OK');
   })
   .listen(process.env.PORT || 3000);
+
+client.on(Events.Error, (e) => console.error('client error:', e.message));
 
 process.on('unhandledRejection', (e) => console.error('unhandledRejection:', e));
 
